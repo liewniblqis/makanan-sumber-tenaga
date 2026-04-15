@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Permainan Sihat atau Tidak!</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3"></script>
+
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            text-align: center;
+            background-color: #f0f9ff;
+            margin: 0;
+            overflow: hidden;
+        }
+        #game-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+        }
+        #video-wrapper {
+            position: relative;
+            width: 320px;
+            height: 240px;
+            border: 5px solid #333;
+            border-radius: 15px;
+            overflow: hidden;
+            background: #000;
+        }
+        video {
+            transform: scaleX(-1); /* Mirror view untuk memudahkan murid */
+            width: 100%;
+            height: 100%;
+        }
+        #instruction-overlay {
+            position: absolute;
+            top: 10px;
+            width: 100%;
+            color: white;
+            text-shadow: 2px 2px 4px #000;
+            font-weight: bold;
+        }
+        .food-display {
+            font-size: 80px;
+            margin: 20px 0;
+        }
+        .message {
+            font-size: 24px;
+            font-weight: bold;
+            min-height: 1.5em;
+            margin: 10px;
+        }
+        .explanation {
+            background: white;
+            padding: 15px;
+            border-radius: 10px;
+            max-width: 400px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            display: none;
+        }
+        .controls {
+            margin-top: 20px;
+            display: flex;
+            gap: 50px;
+        }
+        .hint { color: #555; font-style: italic; }
+        .green { color: green; }
+        .red { color: red; }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <h1>🍎 Sihat atau Tidak? 🍦</h1>
+    <p>Condongkan kepala anda untuk memilih!</p>
+
+    <div id="video-wrapper">
+        <video id="webcam" autoplay playsinline></video>
+        <div id="instruction-overlay">⬅️ SIHAT | TIDAK ➡️</div>
+    </div>
+
+    <div class="food-display" id="food-emoji">🍎</div>
+    <div id="food-name" style="font-size: 30px; font-weight: bold;">Apple</div>
+
+    <div class="message" id="feedback">Sedia? Gerakkan kepala anda!</div>
+    
+    <div class="explanation" id="explanation-box">
+        <p id="explanation-text"></p>
+        <button onclick="nextQuestion()">Seterusnya / Next</button>
+    </div>
+
+    <div class="controls">
+        <div class="green">⬅️ Kiri: BAGUS</div>
+        <div class="red">Kanan: TIDAK ➡️</div>
+    </div>
+</div>
+
+<script type="module">
+    // Konfigurasi MediaPipe
+    import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3";
+
+    const video = document.getElementById("webcam");
+    const feedback = document.getElementById("feedback");
+    const foodEmoji = document.getElementById("food-emoji");
+    const foodName = document.getElementById("food-name");
+    const explanationBox = document.getElementById("explanation-box");
+    const explanationText = document.getElementById("explanation-text");
+
+    let faceLandmarker;
+    let runningMode = "VIDEO";
+    let lastVideoTime = -1;
+    let canAnswer = true;
+
+    // Senarai Makanan
+    const foodList = [
+        { name: "Apple", emoji: "🍎", good: true, desc: "Apples have vitamins! (Epal mempunyai vitamin!)" },
+        { name: "Candy", emoji: "🍭", good: false, desc: "Too much sugar is bad for teeth. (Terlalu banyak gula tidak baik untuk gigi.)" },
+        { name: "Milk", emoji: "🥛", good: true, desc: "Milk makes your bones strong. (Susu menguatkan tulang anda.)" },
+        { name: "Soda", emoji: "🥤", good: false, desc: "Soda has no vitamins, just sugar. (Soda tiada vitamin, hanya gula.)" },
+        { name: "Carrot", emoji: "🥕", good: true, desc: "Carrots are good for your eyes. (Lobak merah baik untuk mata.)" },
+        { name: "Cheese", emoji: "🧀", good: true, desc: "Cheese gives you calcium. (Keju memberi anda kalsium.)" }
+    ];
+
+    let currentIndex = 0;
+
+    // 1. Inisialisasi MediaPipe
+    async function setupFaceDetection() {
+        const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
+        faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task` },
+            runningMode: runningMode,
+            numFaces: 1
+        });
+        startCamera();
+    }
+
+    // 2. Akses Kamera
+    function startCamera() {
+        navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => {
+            video.srcObject = stream;
+            video.addEventListener("loadeddata", predictWebcam);
+        });
+    }
+
+    // 3. Logik Pengesanan Condong Kepala
+    async function predictWebcam() {
+        if (lastVideoTime !== video.currentTime) {
+            lastVideoTime = video.currentTime;
+            const result = faceLandmarker.detectForVideo(video, performance.now());
+
+            if (result.faceLandmarks && result.faceLandmarks.length > 0 && canAnswer) {
+                const landmarks = result.faceLandmarks[0];
+                
+                // Titik 10 (Dahi) dan Titik 152 (Dagu)
+                const top = landmarks[10];
+                const bottom = landmarks[152];
+
+                // Hitung perbezaan X (Horizontalk)
+                const tilt = top.x - bottom.x;
+
+                // Sensitiviti: 0.05 adalah ambang condong
+                if (tilt < -0.05) {
+                    checkAnswer(true); // Condong ke KIRI (Good)
+                } else if (tilt > 0.05) {
+                    checkAnswer(false); // Condong ke KANAN (Bad)
+                }
+            }
+        }
+        window.requestAnimationFrame(predictWebcam);
+    }
+
+    // 4. Logik Permainan
+    function checkAnswer(isGoodChoice) {
+        const currentFood = foodList[currentIndex];
+        canAnswer = false; // Kunci jawapan supaya tidak berulang
+
+        if (isGoodChoice === currentFood.good) {
+            feedback.innerHTML = "<span class='green'>BETUL! ✅ (Correct!)</span>";
+        } else {
+            feedback.innerHTML = "<span class='red'>CUBA LAGI! ❌ (Try Again!)</span>";
+        }
+
+        explanationText.innerText = currentFood.desc;
+        explanationBox.style.display = "block";
+    }
+
+    // 5. Soalan Seterusnya
+    window.nextQuestion = function() {
+        currentIndex = (currentIndex + 1) % foodList.length;
+        foodEmoji.innerText = foodList[currentIndex].emoji;
+        foodName.innerText = foodList[currentIndex].name;
+        feedback.innerText = "Sedia? Gerakkan kepala anda!";
+        explanationBox.style.display = "none";
+        canAnswer = true;
+    }
+
+    setupFaceDetection();
+</script>
+
+</body>
+</html>
